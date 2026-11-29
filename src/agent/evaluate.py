@@ -102,7 +102,15 @@ def normalize(text: str) -> str:
     return text.strip().lower()
 
 
-def score_sections(answer: str, case: Case) -> float:
+def compact(text: str) -> str:
+    """Drop all whitespace, so '9.9 %' and '9.9%' compare equal (words must still match)."""
+    return re.sub(r"\s+", "", text)
+
+
+def score_sections(answer: str, case: Case) -> float | None:
+    """Share of the five note headings present."""
+    if case.ticker is None:
+        return None  # a portfolio summary does not use the single-issuer note format
     low = answer.lower()
     return sum(s in low for s in SECTIONS) / len(SECTIONS)
 
@@ -123,22 +131,25 @@ def score_metrics(answer: str, case: Case) -> float | None:
     if case.ticker is None or case.is_bank:
         return None
     truth = issuer_truth(case.ticker)
+    text = normalize(answer)  # turns a non-breaking hyphen in "-5.09" into a plain minus
     checks = []
     for key in ("debt_to_ebitda", "interest_coverage"):
         value = truth.get(key)
         if value is not None:
-            checks.append(f"{value:.2f}" in answer or f"{value:.1f}" in answer)
+            checks.append(f"{value:.2f}" in text or f"{value:.1f}" in text)
     return mean(checks) if checks else None
 
 
 def score_bank_caveat(answer: str, case: Case) -> float | None:
     if not case.is_bank:
         return None
-    return float("not meaningful" in answer.lower())
+    return float(bool(re.search(r"not (meaningful|applicable)", normalize(answer))))
 
 
 def score_citations(answer: str, case: Case) -> float | None:
     """Every cited chunk_id exists, and belongs to the issuer under review."""
+    if case.ticker is None:
+        return None  # a portfolio summary is built from the watchlist, not filings
     cited = CHUNK_ID.findall(answer)
     if not cited:
         return None if case.expect_no_filings else 0.0
@@ -153,7 +164,7 @@ def score_quotes(answer: str, case: Case) -> float | None:
     pairs = QUOTE_CITE.findall(answer)
     if not pairs:
         return None
-    texts = {k: normalize(v) for k, v in chunk_texts([c for _, c in pairs]).items()}
+    texts = {k: compact(normalize(v)) for k, v in chunk_texts([c for _, c in pairs]).items()}
     results = []
     for quote, chunk_id in pairs:
         source = texts.get(chunk_id, "")
@@ -161,7 +172,7 @@ def score_quotes(answer: str, case: Case) -> float | None:
             f.strip(" .,;:-")
             for f in re.split(r"…|\.\.\.", normalize(quote))
         ]
-        fragments = [f for f in fragments if len(f) >= 10]
+        fragments = [compact(f) for f in fragments if len(f) >= 10]
         results.append(bool(fragments) and all(f in source for f in fragments))
     return mean(results)
 

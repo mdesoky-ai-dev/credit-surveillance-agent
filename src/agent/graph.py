@@ -64,6 +64,13 @@ ratings or details into a quote; put any explanation outside the quotation marks
 - Compare every date in the filings with the financials as-of date and today. A date \
 before them is in the past: describe it as past (for example, "was due"), never as \
 upcoming or near-term. Prefer evidence from the most recent filing.
+- Cite the full chunk_id exactly as search_filings returns it, for example \
+[PFE|0000078003-26-000127|mdna|0039]. Never shorten it.
+- Before saying a metric rose or fell, compare its current and 1-year-ago values and \
+state the direction they show. Refer to quarters by their period_end dates, not by \
+quarter labels such as "Q1".
+- Write numbers with plain characters: a normal hyphen for minus signs and no \
+special spaces.
 - If a tool returns an error or no data, say so plainly; do not fill the gap.
 - Debt/EBITDA and interest coverage are not meaningful for Financials sector issuers \
 (banks); say so instead of interpreting them.
