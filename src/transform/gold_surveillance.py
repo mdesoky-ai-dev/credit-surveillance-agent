@@ -1,6 +1,7 @@
 """Step 5e: create the gold.issuer_surveillance view.
 
-One row per issuer: latest credit metrics, year-over-year change, its rating
+One row per issuer: latest credit metrics, year-over-year change (leverage,
+coverage, and the debt and EBITDA changes that drive leverage), its rating
 segment's latest spread signal, and rule-based watch reasons. A view, so it
 always reflects the current gold tables with nothing to rebuild.
 
@@ -44,6 +45,8 @@ def create_view(issuers: str, spreads: str, target: str) -> None:
             SELECT
                 l.ticker,
                 p.period_end        AS prior_period_end,
+                p.total_debt        AS total_debt_1y_ago,
+                p.ebitda_ttm        AS ebitda_ttm_1y_ago,
                 p.debt_to_ebitda    AS debt_to_ebitda_1y_ago,
                 p.interest_coverage AS interest_coverage_1y_ago,
                 row_number() OVER (
@@ -72,9 +75,16 @@ def create_view(issuers: str, spreads: str, target: str) -> None:
                 i.period_end                                  AS financials_as_of,
                 datediff(current_date(), i.period_end)        AS financials_age_days,
                 i.total_debt,
+                py.total_debt_1y_ago,
+                i.total_debt - py.total_debt_1y_ago           AS debt_change_1y,
+                try_divide(i.total_debt - py.total_debt_1y_ago,
+                           py.total_debt_1y_ago)              AS debt_change_pct_1y,
                 i.debt_method,
                 i.ebit_method,
                 i.ebitda_ttm,
+                py.ebitda_ttm_1y_ago,
+                try_divide(i.ebitda_ttm - py.ebitda_ttm_1y_ago,
+                           abs(py.ebitda_ttm_1y_ago))         AS ebitda_change_pct_1y,
                 i.debt_to_ebitda,
                 py.debt_to_ebitda_1y_ago,
                 i.debt_to_ebitda - py.debt_to_ebitda_1y_ago   AS leverage_change_1y,
@@ -125,6 +135,10 @@ def _fmt(x: str | None, suffix: str = "") -> str:
     return f"{float(x):.2f}{suffix}" if x is not None else "-"
 
 
+def _pct(x: str | None) -> str:
+    return f"{float(x):+.0%}" if x is not None else "-"
+
+
 def main() -> None:
     s = get_settings()
     issuers = s.table_name(Layer.GOLD, ISSUERS_TABLE)
@@ -135,18 +149,20 @@ def main() -> None:
 
     rows = run_sql(f"""
         SELECT ticker, rating_bucket, debt_to_ebitda, leverage_change_1y,
+               debt_change_pct_1y, ebitda_change_pct_1y,
                interest_coverage, coverage_change_1y, segment_spread_bps, watch_reasons
         FROM {target}
         ORDER BY size(watch_reasons) DESC, rating_bucket, ticker
     """)
 
-    print(f"{'ticker':<7}{'bucket':<7}{'debt/EBITDA':>12}{'chg 1y':>9}{'int cover':>11}"
-          f"{'chg 1y':>9}{'seg bps':>9}  watch reasons")
+    print(f"{'ticker':<7}{'bucket':<7}{'debt/EBITDA':>12}{'chg 1y':>9}{'debt %':>9}"
+          f"{'EBITDA %':>10}{'int cover':>11}{'chg 1y':>9}{'seg bps':>9}  watch reasons")
     on_watch = 0
-    for ticker, bucket, lev, dlev, cov, dcov, seg, reasons_json in rows:
+    for ticker, bucket, lev, dlev, ddebt, debitda, cov, dcov, seg, reasons_json in rows:
         reasons = json.loads(reasons_json) if reasons_json else []
         on_watch += bool(reasons)
         print(f"{ticker:<7}{bucket:<7}{_fmt(lev, 'x'):>12}{_fmt(dlev, 'x'):>9}"
+              f"{_pct(ddebt):>9}{_pct(debitda):>10}"
               f"{_fmt(cov, 'x'):>11}{_fmt(dcov, 'x'):>9}{_fmt(seg):>9}  "
               f"{', '.join(reasons) or '-'}")
     print(f"\nIssuers with at least one watch reason: {on_watch} of {len(rows)}")

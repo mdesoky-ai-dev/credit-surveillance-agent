@@ -23,7 +23,9 @@ def function_sql(gold: str, silver: str) -> dict[str, str]:
             RETURNS TABLE (
                 ticker STRING, sector STRING, rating_bucket STRING,
                 financials_as_of DATE, financials_age_days INT,
-                total_debt DOUBLE, debt_method STRING, ebit_method STRING,
+                total_debt DOUBLE, total_debt_1y_ago DOUBLE, debt_change_pct_1y DOUBLE,
+                ebitda_ttm DOUBLE, ebitda_ttm_1y_ago DOUBLE, ebitda_change_pct_1y DOUBLE,
+                debt_method STRING, ebit_method STRING,
                 debt_to_ebitda DOUBLE, debt_to_ebitda_1y_ago DOUBLE, leverage_change_1y DOUBLE,
                 interest_coverage DOUBLE, interest_coverage_1y_ago DOUBLE,
                 coverage_change_1y DOUBLE,
@@ -32,10 +34,12 @@ def function_sql(gold: str, silver: str) -> dict[str, str]:
                 segment_level_percentile DOUBLE, segment_change_zscore DOUBLE,
                 segment_widening BOOLEAN, watch_reasons ARRAY<STRING>
             )
-            COMMENT 'Current credit profile for one issuer: latest TTM leverage (debt/EBITDA) and EBIT interest coverage with 1-year changes, debt and cash ratios, its rating segment latest spread signal, and rule-based watch reasons. Ratios for Financials sector issuers are not meaningful. Returns no rows for an unknown ticker.'
+            COMMENT 'Current credit profile for one issuer: latest TTM leverage (debt/EBITDA) and EBIT interest coverage with 1-year changes, total debt and TTM EBITDA with their 1-year percent changes (which show whether leverage moved because of debt or earnings), debt and cash ratios, its rating segment latest spread signal, and rule-based watch reasons. Ratios for Financials sector issuers are not meaningful. Returns no rows for an unknown ticker.'
             RETURN
                 SELECT ticker, sector, rating_bucket, financials_as_of, financials_age_days,
-                       total_debt, debt_method, ebit_method,
+                       total_debt, total_debt_1y_ago, debt_change_pct_1y,
+                       ebitda_ttm, ebitda_ttm_1y_ago, ebitda_change_pct_1y,
+                       debt_method, ebit_method,
                        debt_to_ebitda, debt_to_ebitda_1y_ago, leverage_change_1y,
                        interest_coverage, interest_coverage_1y_ago, coverage_change_1y,
                        debt_to_assets, cash_to_debt, cfo_to_debt,
