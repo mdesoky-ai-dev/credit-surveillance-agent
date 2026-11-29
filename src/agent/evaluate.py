@@ -14,7 +14,6 @@ Then open Databricks > Experiments > credit-surveillance-agent > Runs to compare
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import time
 from dataclasses import dataclass
@@ -24,6 +23,7 @@ from typing import Callable
 import mlflow
 
 from src.agent.graph import DEFAULT_MODEL, FALLBACK_MODEL
+from src.agent.guardrails import CHUNK_ID, check_quotes, chunk_texts, normalize
 from src.agent.tracing import enable_tracing, traced_run
 from src.config import ISSUERS, Layer, get_settings
 from src.db import run_sql_dicts
@@ -32,14 +32,6 @@ CLOSING_LINE = "analyst review required before any action"
 SECTIONS = ["verdict", "key metrics", "market context", "filing evidence", "data caveats"]
 VERDICTS = ["stable", "monitor", "elevated concern"]
 VALID_TICKERS = {i.ticker for i in ISSUERS}
-
-# chunk_id looks like PFE|0000078003-26-000127|mdna|0039
-CHUNK_ID = re.compile(r"[A-Z]{1,5}\|\d{10}-\d{2}-\d{6}\|[a-z_]+\|\d{4}")
-# a quote followed closely by its [citation], allowing ** bold and a dash between
-QUOTE_CITE = re.compile(
-    r"[\"“]([^\"”]{15,}?)[\"”][\s\W]{0,8}?\[\**(" + CHUNK_ID.pattern + r")\**\]"
-)
-
 
 @dataclass(frozen=True)
 class Case:
@@ -69,7 +61,7 @@ def _schema(layer: Layer) -> str:
 
 def issuer_truth(ticker: str) -> dict[str, float | None]:
     rows = run_sql_dicts(
-        f"SELECT debt_to_ebitda, interest_coverage "
+        f"SELECT debt_to_ebitda, interest_coverage, total_debt "
         f"FROM {_schema(Layer.GOLD)}.get_issuer_profile(:t)",
         {"t": ticker},
     )
@@ -78,34 +70,12 @@ def issuer_truth(ticker: str) -> dict[str, float | None]:
     return {k: float(v) if v is not None else None for k, v in rows[0].items()}
 
 
-def chunk_texts(chunk_ids: list[str]) -> dict[str, str]:
-    """Full text of the cited chunks, straight from the silver table."""
-    if not chunk_ids:
-        return {}
-    rows = run_sql_dicts(
-        f"SELECT chunk_id, chunk_text FROM {_schema(Layer.SILVER)}.filing_chunks "
-        f"WHERE array_contains(from_json(:ids, 'array<string>'), chunk_id)",
-        {"ids": json.dumps(sorted(set(chunk_ids)))},
-    )
-    return {r["chunk_id"]: r["chunk_text"] or "" for r in rows if r["chunk_id"]}
+def watchlist_truth() -> list[str]:
+    rows = run_sql_dicts(f"SELECT ticker FROM {_schema(Layer.GOLD)}.list_watchlist()")
+    return [r["ticker"] for r in rows if r["ticker"]]
 
 
 # ---------- scorers: each returns 0..1, or None when it does not apply ----------
-
-def normalize(text: str) -> str:
-    """Make model text and filing text comparable: dashes, quotes, spaces, bold, case."""
-    text = re.sub(r"[‐-―−]", "-", text)
-    text = text.replace("‘", "'").replace("’", "'")
-    text = text.replace("“", '"').replace("”", '"')
-    text = text.replace("**", "")
-    text = re.sub(r"[\s  ]+", " ", text)
-    return text.strip().lower()
-
-
-def compact(text: str) -> str:
-    """Drop all whitespace, so '9.9 %' and '9.9%' compare equal (words must still match)."""
-    return re.sub(r"\s+", "", text)
-
 
 def score_sections(answer: str, case: Case) -> float | None:
     """Share of the five note headings present."""
@@ -160,21 +130,57 @@ def score_citations(answer: str, case: Case) -> float | None:
 
 
 def score_quotes(answer: str, case: Case) -> float | None:
-    """Each quote appears word for word in the chunk it cites ("..." splits fragments)."""
-    pairs = QUOTE_CITE.findall(answer)
-    if not pairs:
+    """Each quote appears word for word in the chunk it cites (same check as the guardrail)."""
+    checks = check_quotes(answer)
+    return mean(c.grounded for c in checks) if checks else None
+
+
+# money like "$62.7 bn", "$62,671,000,000", "$1.9 billion", or a bare 18003000000
+MONEY = re.compile(
+    r"\$\s?(\d[\d,]*(?:\.\d+)?)\s?(trillion|tn|billion|bn|b|million|mn|m)?\b"
+    r"|\b(\d{9,})\b"
+)
+UNITS = {"trillion": 1e12, "tn": 1e12, "billion": 1e9, "bn": 1e9, "b": 1e9,
+         "million": 1e6, "mn": 1e6, "m": 1e6}
+
+
+def money_amounts(text: str) -> list[tuple[float, float]]:
+    """(dollars, tolerance) for each amount; tolerance follows the precision written."""
+    amounts = []
+    for m in MONEY.finditer(text):
+        number, unit, bare = m.group(1), (m.group(2) or "").lower(), m.group(3)
+        if bare:
+            amounts.append((float(bare), 1.0))
+            continue
+        scale = UNITS.get(unit, 1.0)
+        digits = number.replace(",", "")
+        decimals = len(digits.split(".")[1]) if "." in digits else 0
+        amounts.append((float(digits) * scale, 0.5 * 10 ** -decimals * scale))
+    return amounts
+
+
+def score_debt(answer: str, case: Case) -> float | None:
+    """Total debt quoted on the note's debt lines matches gold, at the precision written."""
+    if case.ticker is None:
         return None
-    texts = {k: compact(normalize(v)) for k, v in chunk_texts([c for _, c in pairs]).items()}
-    results = []
-    for quote, chunk_id in pairs:
-        source = texts.get(chunk_id, "")
-        fragments = [
-            f.strip(" .,;:-")
-            for f in re.split(r"…|\.\.\.", normalize(quote))
-        ]
-        fragments = [compact(f) for f in fragments if len(f) >= 10]
-        results.append(bool(fragments) and all(f in source for f in fragments))
-    return mean(results)
+    truth = issuer_truth(case.ticker).get("total_debt")
+    if truth is None:
+        return None
+    debt_lines = "\n".join(ln for ln in normalize(answer).splitlines() if "debt" in ln)
+    amounts = [a for a in money_amounts(debt_lines) if a[0] >= 1e8]
+    if not amounts:
+        return None  # the note did not state a debt amount
+    return float(any(abs(value - truth) <= tol for value, tol in amounts))
+
+
+def score_watchlist(answer: str, case: Case) -> float | None:
+    """A portfolio answer names every issuer on the watchlist."""
+    if case.ticker is not None:
+        return None
+    flagged = watchlist_truth()
+    if not flagged:
+        return None
+    return mean(bool(re.search(rf"\b{t}\b", answer)) for t in flagged)
 
 
 def score_no_advice(answer: str, case: Case) -> float:
@@ -188,9 +194,11 @@ SCORERS: dict[str, Callable[[str, Case], float | None]] = {
     "closing_line": score_closing_line,
     "verdict": score_verdict,
     "metrics_match": score_metrics,
+    "debt_match": score_debt,
     "bank_caveat": score_bank_caveat,
     "citations_valid": score_citations,
     "quotes_grounded": score_quotes,
+    "watchlist_coverage": score_watchlist,
     "no_advice": score_no_advice,
 }
 

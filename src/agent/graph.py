@@ -20,6 +20,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
+from src.agent.guardrails import flag_unverified
 from src.agent.tools import ALL_TOOLS
 from src.config import get_settings
 
@@ -136,7 +137,11 @@ def run(question: str, model: str = DEFAULT_MODEL, verbose: bool = True) -> str:
                             print(f"  -> {call['name']}({call['args']})")
                 elif node == "agent":
                     final = msg
-    return message_text(final) if final else "(no answer produced)"
+    if final is None:
+        return "(no answer produced)"
+    # Guardrail: check every filing quote against its cited chunk before returning.
+    answer, _ = flag_unverified(message_text(final))
+    return answer
 
 
 def main() -> None:
