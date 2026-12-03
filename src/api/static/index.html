@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Credit Surveillance Agent</title>
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --ink: #1d2433; --muted: #5b6474;
+    --line: #e2e5ea; --accent: #1f4e8c; --warn-bg: #fff4e5; --warn: #9a5b00;
+    --bad-bg: #fde8e8; --bad: #a61b1b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); }
+  header { padding: 20px 32px; background: var(--card); border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 24px; padding: 24px 32px;
+         max-width: 1300px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 18px; }
+  h2 { margin: 0 0 12px; font-size: 15px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  tr.pick { cursor: pointer; }
+  tr.pick:hover { background: #eef3fa; }
+  .reasons { color: var(--muted); font-size: 12px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  textarea, select { width: 100%; padding: 8px; font: inherit; border: 1px solid var(--line);
+                     border-radius: 6px; background: #fff; }
+  textarea { height: 70px; resize: vertical; }
+  button { margin-top: 12px; padding: 9px 16px; font: inherit; font-weight: 600; color: #fff;
+           background: var(--accent); border: 0; border-radius: 6px; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: wait; }
+  .banner { padding: 10px 12px; border-radius: 6px; font-size: 13px; margin-bottom: 14px; }
+  .review { background: var(--warn-bg); color: var(--warn); }
+  .bad { background: var(--bad-bg); color: var(--bad); }
+  .meta { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  #note { min-height: 200px; }
+  #note h1, #note h2, #note h3 { font-size: 15px; }
+  mark.unverified { background: var(--bad-bg); color: var(--bad); padding: 0 3px; border-radius: 3px; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Credit Surveillance Agent</h1>
+  <p>Cited credit notes on US corporate issuers, from SEC filings and FRED spreads on Databricks.</p>
+</header>
+
+<main>
+  <section>
+    <div class="card">
+      <h2>Watchlist</h2>
+      <table>
+        <thead><tr><th>Ticker</th><th>Bucket</th><th>Why flagged</th></tr></thead>
+        <tbody id="watchlist"><tr><td colspan="3">Loading...</td></tr></tbody>
+      </table>
+      <p class="hint">Click a row to review that issuer.</p>
+    </div>
+
+    <div class="card" style="margin-top: 16px">
+      <h2>Ask the agent</h2>
+      <label for="question">Question</label>
+      <textarea id="question">Review PFE</textarea>
+      <label for="model">Model</label>
+      <select id="model">
+        <option value="databricks-gpt-oss-120b">gpt-oss-120b (default)</option>
+        <option value="databricks-meta-llama-3-3-70b-instruct">Llama 3.3 70B</option>
+      </select>
+      <button id="run">Run review</button>
+      <p class="hint">Usually 15 to 40 seconds. The first run after an idle period can take
+        a few minutes while Databricks wakes up.</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Credit note</h2>
+    <div class="banner review">Every note requires analyst review before any action.</div>
+    <div id="warning"></div>
+    <div id="meta" class="meta"></div>
+    <div id="note"><p class="hint">Run a review to see a note here.</p></div>
+  </section>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  // Escape model output before rendering, so it can only ever be text and markdown.
+  const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  function renderNote(text) {
+    const html = window.marked ? marked.parse(escapeHtml(text)) : `<pre>${escapeHtml(text)}</pre>`;
+    return html.replaceAll("[unverified quote]", '<mark class="unverified">unverified quote</mark>');
+  }
+
+  async function loadWatchlist() {
+    try {
+      const res = await fetch("/watchlist");
+      if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+      const rows = await res.json();
+      $("watchlist").innerHTML = rows.map((r) => `
+        <tr class="pick" data-ticker="${escapeHtml(r.ticker)}">
+          <td><b>${escapeHtml(r.ticker)}</b></td>
+          <td>${escapeHtml(r.rating_bucket || "")}</td>
+          <td class="reasons">${(r.watch_reasons || []).map(escapeHtml).join(", ")}</td>
+        </tr>`).join("") || '<tr><td colspan="3">No issuers flagged.</td></tr>';
+      document.querySelectorAll("tr.pick").forEach((tr) =>
+        tr.addEventListener("click", () => { $("question").value = `Review ${tr.dataset.ticker}`; }));
+    } catch (err) {
+      $("watchlist").innerHTML = `<tr><td colspan="3">Could not load: ${escapeHtml(err.message)}</td></tr>`;
+    }
+  }
+
+  async function runReview() {
+    const button = $("run");
+    button.disabled = true;
+    button.textContent = "Running...";
+    $("warning").innerHTML = "";
+    $("meta").textContent = "";
+    $("note").innerHTML = '<p class="hint">The agent is gathering data and reading filings...</p>';
+    try {
+      const res = await fetch("/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: $("question").value.trim(), model: $("model").value }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail));
+      $("meta").textContent = `${data.model} · ${data.seconds}s`;
+      if (data.unverified_quotes > 0) {
+        $("warning").innerHTML = `<div class="banner bad">${data.unverified_quotes} quote(s) could not be
+          verified against the cited filing text. Check them before relying on them.</div>`;
+      }
+      $("note").innerHTML = renderNote(data.answer);
+    } catch (err) {
+      $("note").innerHTML = `<div class="banner bad">Review failed: ${escapeHtml(err.message)}</div>`;
+    } finally {
+      button.disabled = false;
+      button.textContent = "Run review";
+    }
+  }
+
+  $("run").addEventListener("click", runReview);
+  loadWatchlist();
+</script>
+</body>
+</html>
