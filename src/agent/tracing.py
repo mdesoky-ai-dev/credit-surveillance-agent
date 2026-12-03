@@ -26,28 +26,35 @@ EXPERIMENT_NAME = "credit-surveillance-agent"
 
 
 @lru_cache(maxsize=1)
-def enable_tracing() -> str:
+def enable_tracing() -> str | None:
     """Point MLflow at the Databricks workspace and turn on LangChain autologging.
 
-    Runs once per process; later calls return the cached experiment path.
+    Runs once per process; later calls return the cached experiment path. Returns None
+    if tracing cannot be set up, so the agent still runs (just untraced).
     """
     s = get_settings()
     # MLflow reads credentials from environment variables, not from our .env loader.
     os.environ.setdefault("DATABRICKS_HOST", s.databricks_host)
     os.environ.setdefault("DATABRICKS_TOKEN", s.databricks_token.get_secret_value())
 
-    mlflow.set_tracking_uri("databricks")
-    user = get_client().current_user.me().user_name
-    path = f"/Users/{user}/{EXPERIMENT_NAME}"
-    mlflow.set_experiment(path)
-
-    mlflow.langchain.autolog()  # traces every LangChain / LangGraph call automatically
+    try:
+        mlflow.set_tracking_uri("databricks")
+        path = s.credit_experiment
+        if not path:
+            user = get_client().current_user.me().user_name
+            path = f"/Users/{user}/{EXPERIMENT_NAME}"
+        mlflow.set_experiment(path)
+        mlflow.langchain.autolog()  # traces every LangChain / LangGraph call automatically
+    except Exception as exc:  # tracing is useful but must never take the agent down
+        print(f"MLflow tracing disabled: {exc}")
+        return None
     return path
 
 
 def traced_run(question: str, model: str = DEFAULT_MODEL, verbose: bool = True) -> str:
     """Run the agent inside one named trace, tagged with the model."""
-    enable_tracing()
+    if enable_tracing() is None:
+        return run(question, model=model, verbose=verbose)
     with mlflow.start_span(name="credit_review") as span:
         span.set_inputs({"question": question, "model": model})
         answer = run(question, model=model, verbose=verbose)

@@ -1,0 +1,11 @@
+# Runtime dependencies for the API service (Render). Ingestion scripts need more
+# (httpx, beautifulsoup4); install those locally only.
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.7
+pydantic-settings>=2.3
+databricks-sdk>=0.40
+langchain-core>=0.3
+langchain-openai>=0.2
+langgraph>=0.2
+mlflow-skinny>=3.1

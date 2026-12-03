@@ -24,16 +24,23 @@ class Settings(BaseSettings):
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
 
-    # Databricks
+    # Databricks (from .env locally, from environment variables on Render)
     databricks_host: str
     databricks_token: SecretStr
     databricks_warehouse_id: str
 
-    # External data sources
-    fred_api_key: SecretStr
-    sec_user_agent: str = Field(
-        description="SEC EDGAR requires a 'Name email' identifying the requester"
+    # External data sources, needed only by the ingestion scripts
+    fred_api_key: SecretStr | None = None
+    sec_user_agent: str | None = Field(
+        default=None,
+        description="SEC EDGAR requires a 'Name email' identifying the requester",
     )
+
+    # If set, POST /review requires this code (header X-Access-Code). Leave unset locally.
+    access_code: SecretStr | None = None
+
+    # MLflow experiment for traces; None means /Users/<current user>/credit-surveillance-agent
+    credit_experiment: str | None = None
 
     # Unity Catalog layout: workspace.credit_bronze / credit_silver / credit_gold
     catalog: str = "workspace"

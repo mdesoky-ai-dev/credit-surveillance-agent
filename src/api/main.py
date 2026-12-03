@@ -6,6 +6,7 @@ Endpoints:
     GET  /watchlist           issuers flagged by the surveillance rules (no LLM)
     GET  /issuers/{ticker}    one issuer's credit profile (no LLM)
     POST /review              run the agent on a question; returns the checked credit note
+                              (requires header X-Access-Code when ACCESS_CODE is set)
 
 Run locally from the project root:
     uvicorn src.api.main:app --reload
@@ -15,11 +16,12 @@ Then open http://127.0.0.1:8000/docs to try each endpoint.
 from __future__ import annotations
 
 import json
+import secrets
 import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -27,6 +29,7 @@ from src.agent.graph import DEFAULT_MODEL, FALLBACK_MODEL
 from src.agent.guardrails import UNVERIFIED_TAG
 from src.agent.tools import get_issuer_profile, list_watchlist
 from src.agent.tracing import traced_run
+from src.config import get_settings
 
 ALLOWED_MODELS = (DEFAULT_MODEL, FALLBACK_MODEL)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -60,6 +63,15 @@ def _parse_tool(result: str) -> Any:
     return data
 
 
+def check_access(code: str | None) -> None:
+    """Require the access code when one is configured (each review costs LLM calls)."""
+    expected = get_settings().access_code
+    if expected is None:
+        return  # no code configured, for example when running locally
+    if code is None or not secrets.compare_digest(code, expected.get_secret_value()):
+        raise HTTPException(status_code=401, detail="Invalid or missing access code")
+
+
 @app.get("/", include_in_schema=False)
 def home() -> FileResponse:
     """The browser page: watchlist, question box, and the rendered credit note."""
@@ -85,8 +97,11 @@ def issuer(ticker: str) -> dict[str, Any]:
 
 
 @app.post("/review", response_model=ReviewResponse)
-def review(req: ReviewRequest) -> ReviewResponse:
+def review(
+    req: ReviewRequest, x_access_code: str | None = Header(default=None)
+) -> ReviewResponse:
     """Run the agent. A plain def, so FastAPI runs it in a worker thread."""
+    check_access(x_access_code)
     if req.model not in ALLOWED_MODELS:
         raise HTTPException(status_code=400, detail=f"model must be one of {ALLOWED_MODELS}")
     start = time.perf_counter()

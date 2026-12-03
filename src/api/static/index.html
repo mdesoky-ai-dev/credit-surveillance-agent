@@ -28,7 +28,7 @@
   tr.pick:hover { background: #eef3fa; }
   .reasons { color: var(--muted); font-size: 12px; }
   label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
-  textarea, select { width: 100%; padding: 8px; font: inherit; border: 1px solid var(--line);
+  textarea, select, input { width: 100%; padding: 8px; font: inherit; border: 1px solid var(--line);
                      border-radius: 6px; background: #fff; }
   textarea { height: 70px; resize: vertical; }
   button { margin-top: 12px; padding: 9px 16px; font: inherit; font-weight: 600; color: #fff;
@@ -71,6 +71,8 @@
         <option value="databricks-gpt-oss-120b">gpt-oss-120b (default)</option>
         <option value="databricks-meta-llama-3-3-70b-instruct">Llama 3.3 70B</option>
       </select>
+      <label for="code">Access code</label>
+      <input id="code" type="password" autocomplete="off" placeholder="Required on the hosted demo">
       <button id="run">Run review</button>
       <p class="hint">Usually 15 to 40 seconds. The first run after an idle period can take
         a few minutes while Databricks wakes up.</p>
@@ -125,7 +127,7 @@
     try {
       const res = await fetch("/review", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Access-Code": $("code").value },
         body: JSON.stringify({ question: $("question").value.trim(), model: $("model").value }),
       });
       const data = await res.json();
