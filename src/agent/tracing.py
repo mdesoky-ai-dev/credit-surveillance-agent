@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from functools import lru_cache
 
 import mlflow
@@ -46,7 +47,7 @@ def enable_tracing() -> str | None:
         mlflow.set_experiment(path)
         mlflow.langchain.autolog()  # traces every LangChain / LangGraph call automatically
     except Exception as exc:  # tracing is useful but must never take the agent down
-        print(f"MLflow tracing disabled: {exc}")
+        print(f"MLflow tracing disabled: {exc}", file=sys.stderr)  # stdout may carry MCP
         return None
     return path
 
